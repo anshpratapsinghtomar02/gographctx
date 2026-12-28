@@ -699,6 +699,16 @@ func TestCLISubcommandsQuietFlag(t *testing.T) {
 		t.Fatalf("expected no output for export -q, got out=%q err=%q", out.String(), errOut.String())
 	}
 
+	// stats --quiet
+	out.Reset()
+	errOut.Reset()
+	if code := run(ctx, []string{"stats", "--quiet", repo}, nil, &out, &errOut); code != 0 {
+		t.Fatalf("stats --quiet failed with code %d: %s", code, errOut.String())
+	}
+	if out.Len() != 0 || errOut.Len() != 0 {
+		t.Fatalf("expected no output for stats --quiet, got out=%q err=%q", out.String(), errOut.String())
+	}
+
 	// doctor --quiet
 	out.Reset()
 	errOut.Reset()

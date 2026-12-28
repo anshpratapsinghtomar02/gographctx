@@ -184,7 +184,9 @@ func runClean(args []string, out io.Writer, errOut io.Writer) int {
 	cfg, err := loadRepoConfig(absRoot, cf)
 	if err != nil {
 		if cf.force && strings.TrimSpace(cf.configPath) == "" {
-			_, _ = fmt.Fprintf(errOut, "warning: load config failed (%v); falling back to default store dir (--force)\n", err)
+			if !cf.quiet {
+				_, _ = fmt.Fprintf(errOut, "warning: load config failed (%v); falling back to default store dir (--force)\n", err)
+			}
 			cfg = config.DefaultConfig()
 		} else {
 			_, _ = fmt.Fprintf(errOut, "load config: %v\n", err)

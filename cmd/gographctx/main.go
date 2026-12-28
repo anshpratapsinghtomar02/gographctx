@@ -365,6 +365,9 @@ func runWatch(ctx context.Context, args []string, in io.Reader, out io.Writer, e
 	if noMCP {
 		watchOut = out
 	}
+	if cf.quiet {
+		watchOut = io.Discard
+	}
 
 	fw, err := watcher.NewFileWatcher(eng, cfg, watcher.WatchOptions{
 		Debounce: cfg.DebounceDuration(),
@@ -676,24 +679,26 @@ func runStats(args []string, out io.Writer, errOut io.Writer) int {
 		return 0
 	}
 
-	_, _ = fmt.Fprintf(out, "GoGraphCtx Index Stats (%s)\n", absRoot)
-	_, _ = fmt.Fprintf(out, "  Snapshot : %s (load: %.1fms, wal frames: %d)\n",
-		snapPath, float64(time.Since(start).Microseconds())/1000.0, lstats.WALFramesApplied)
-	_, _ = fmt.Fprintf(out, "  Files    : %d\n", repoStats.FileCount)
-	_, _ = fmt.Fprintf(out, "  Nodes    : %d\n", repoStats.NodeCount)
-	_, _ = fmt.Fprintf(out, "  Edges    : %d (coverage: %.1f%%)\n", repoStats.EdgeCount, repoStats.ResolutionCoverage*100)
-	_, _ = fmt.Fprintf(out, "  CallSites: %d\n", repoStats.CallSiteCount)
-	if len(repoStats.NodesByLanguage) > 0 {
-		langs := make([]string, 0, len(repoStats.NodesByLanguage))
-		for l := range repoStats.NodesByLanguage {
-			langs = append(langs, l)
+	if !cf.quiet {
+		_, _ = fmt.Fprintf(out, "GoGraphCtx Index Stats (%s)\n", absRoot)
+		_, _ = fmt.Fprintf(out, "  Snapshot : %s (load: %.1fms, wal frames: %d)\n",
+			snapPath, float64(time.Since(start).Microseconds())/1000.0, lstats.WALFramesApplied)
+		_, _ = fmt.Fprintf(out, "  Files    : %d\n", repoStats.FileCount)
+		_, _ = fmt.Fprintf(out, "  Nodes    : %d\n", repoStats.NodeCount)
+		_, _ = fmt.Fprintf(out, "  Edges    : %d (coverage: %.1f%%)\n", repoStats.EdgeCount, repoStats.ResolutionCoverage*100)
+		_, _ = fmt.Fprintf(out, "  CallSites: %d\n", repoStats.CallSiteCount)
+		if len(repoStats.NodesByLanguage) > 0 {
+			langs := make([]string, 0, len(repoStats.NodesByLanguage))
+			for l := range repoStats.NodesByLanguage {
+				langs = append(langs, l)
+			}
+			slices.Sort(langs)
+			var parts []string
+			for _, l := range langs {
+				parts = append(parts, fmt.Sprintf("%s=%d", l, repoStats.NodesByLanguage[l]))
+			}
+			_, _ = fmt.Fprintf(out, "  Languages: %s\n", strings.Join(parts, ", "))
 		}
-		slices.Sort(langs)
-		var parts []string
-		for _, l := range langs {
-			parts = append(parts, fmt.Sprintf("%s=%d", l, repoStats.NodesByLanguage[l]))
-		}
-		_, _ = fmt.Fprintf(out, "  Languages: %s\n", strings.Join(parts, ", "))
 	}
 	return 0
 }
