@@ -280,10 +280,19 @@ func runServe(ctx context.Context, args []string, in io.Reader, out io.Writer, e
 	fs.SetOutput(errOut)
 	var cf commonFlags
 	var httpAddr string
+	httpOptions := mcp.HTTPOptions{AuthToken: os.Getenv("GGCTX_HTTP_TOKEN")}
 	registerCommonFlags(fs, &cf, "json")
 	fs.StringVar(&httpAddr, "http", "", "serve MCP over Streamable HTTP/SSE instead of stdio (e.g. 127.0.0.1:8765)")
-	if err := fs.Parse(reorderFlagsBeforeArgs(args, map[string]bool{"format": true, "config": true, "workers": true, "http": true})); err != nil {
+	fs.StringVar(&httpOptions.AuthToken, "auth-token", httpOptions.AuthToken, "require this bearer token for HTTP requests (default: GGCTX_HTTP_TOKEN)")
+	fs.BoolVar(&httpOptions.AllowInsecureRemote, "allow-insecure-remote", false, "allow non-loopback HTTP binds without authentication")
+	if err := fs.Parse(reorderFlagsBeforeArgs(args, map[string]bool{"format": true, "config": true, "workers": true, "http": true, "auth-token": true})); err != nil {
 		return 2
+	}
+	if strings.TrimSpace(httpAddr) != "" {
+		if err := mcp.ValidateHTTPListenAddr(httpAddr, httpOptions); err != nil {
+			_, _ = fmt.Fprintf(errOut, "%v\n", err)
+			return 2
+		}
 	}
 
 	target := "."
@@ -313,7 +322,7 @@ func runServe(ctx context.Context, args []string, in io.Reader, out io.Writer, e
 	})
 	srv := mcp.NewServer(handler, in, out, errOut)
 	if strings.TrimSpace(httpAddr) != "" {
-		if err := srv.ServeHTTP(ctx, httpAddr); err != nil {
+		if err := srv.ServeHTTPWithOptions(ctx, httpAddr, httpOptions); err != nil {
 			_, _ = fmt.Fprintf(errOut, "mcp http server error: %v\n", err)
 			return 1
 		}
@@ -332,11 +341,20 @@ func runWatch(ctx context.Context, args []string, in io.Reader, out io.Writer, e
 	var cf commonFlags
 	var noMCP bool
 	var httpAddr string
+	httpOptions := mcp.HTTPOptions{AuthToken: os.Getenv("GGCTX_HTTP_TOKEN")}
 	registerCommonFlags(fs, &cf, "text")
 	fs.BoolVar(&noMCP, "no-mcp", false, "run file watcher only without stdio MCP server")
 	fs.StringVar(&httpAddr, "http", "", "serve MCP over Streamable HTTP/SSE instead of stdio (e.g. 127.0.0.1:8765)")
-	if err := fs.Parse(reorderFlagsBeforeArgs(args, map[string]bool{"format": true, "config": true, "workers": true, "http": true})); err != nil {
+	fs.StringVar(&httpOptions.AuthToken, "auth-token", httpOptions.AuthToken, "require this bearer token for HTTP requests (default: GGCTX_HTTP_TOKEN)")
+	fs.BoolVar(&httpOptions.AllowInsecureRemote, "allow-insecure-remote", false, "allow non-loopback HTTP binds without authentication")
+	if err := fs.Parse(reorderFlagsBeforeArgs(args, map[string]bool{"format": true, "config": true, "workers": true, "http": true, "auth-token": true})); err != nil {
 		return 2
+	}
+	if strings.TrimSpace(httpAddr) != "" {
+		if err := mcp.ValidateHTTPListenAddr(httpAddr, httpOptions); err != nil {
+			_, _ = fmt.Fprintf(errOut, "%v\n", err)
+			return 2
+		}
 	}
 
 	target := "."
@@ -402,7 +420,7 @@ func runWatch(ctx context.Context, args []string, in io.Reader, out io.Writer, e
 		srv := mcp.NewServer(handler, in, out, errOut)
 		var srvErr error
 		if strings.TrimSpace(httpAddr) != "" {
-			srvErr = srv.ServeHTTP(watchCtx, httpAddr)
+			srvErr = srv.ServeHTTPWithOptions(watchCtx, httpAddr, httpOptions)
 		} else {
 			srvErr = srv.Serve(watchCtx)
 		}
@@ -620,6 +638,7 @@ func runStats(args []string, out io.Writer, errOut io.Writer) int {
 	fs.SetOutput(errOut)
 	var cf commonFlags
 	registerCommonFlags(fs, &cf, "text")
+	audit := fs.Bool("audit", false, "show unresolved call patterns and call confidence counts")
 	if err := fs.Parse(reorderFlagsBeforeArgs(args, map[string]bool{"format": true, "config": true, "workers": true})); err != nil {
 		return 2
 	}
@@ -668,14 +687,18 @@ func runStats(args []string, out io.Writer, errOut io.Writer) int {
 	if normFmt == "json" {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(map[string]any{
+		payload := map[string]any{
 			"repo_root":     absRoot,
 			"snapshot_path": snapPath,
 			"load_ms":       float64(time.Since(start).Microseconds()) / 1000.0,
 			"wal_frames":    lstats.WALFramesApplied,
 			"snapshot_hdr":  lstats.SnapshotHeader,
 			"graph_stats":   repoStats,
-		})
+		}
+		if *audit {
+			payload["audit"] = g.ResolutionAudit()
+		}
+		_ = enc.Encode(payload)
 		return 0
 	}
 
@@ -700,7 +723,27 @@ func runStats(args []string, out io.Writer, errOut io.Writer) int {
 			_, _ = fmt.Fprintf(out, "  Languages: %s\n", strings.Join(parts, ", "))
 		}
 	}
+	if *audit {
+		writeResolutionAudit(out, g.ResolutionAudit())
+	}
 	return 0
+}
+
+func writeResolutionAudit(out io.Writer, audit graph.ResolutionAudit) {
+	_, _ = fmt.Fprintln(out, "\nResolution audit")
+	_, _ = fmt.Fprintf(out, "  Call edges: certain=%d, likely=%d\n", audit.CertainCallEdges, audit.LikelyCallEdges)
+	_, _ = fmt.Fprintf(out, "  Call sites: unresolved=%d, ambiguous=%d, external=%d\n", audit.UnresolvedCallSites, audit.AmbiguousCallSites, audit.ExternalCallSites)
+	writePatterns := func(title string, patterns []graph.AuditPattern) {
+		_, _ = fmt.Fprintf(out, "  %s:\n", title)
+		if len(patterns) == 0 {
+			_, _ = fmt.Fprintln(out, "    (none)")
+		}
+		for _, p := range patterns {
+			_, _ = fmt.Fprintf(out, "    %d %q\n", p.Count, p.Pattern)
+		}
+	}
+	writePatterns("Top unresolved reasons", audit.TopUnresolvedReasons)
+	writePatterns("Top unresolved expressions", audit.TopUnresolvedExpressions)
 }
 
 // reorderFlagsBeforeArgs moves flags placed after positional arguments (e.g.
@@ -869,7 +912,7 @@ Commands:
   serve [path] [--http addr]   Start MCP JSON-RPC server over stdio or HTTP/SSE
   watch [path] [--http addr]   Watch repository changes and serve/update live graph
   query <tool> [args]          Run an MCP tool query against the indexed graph
-  stats <path>                 Display index statistics without tree-sitter overhead
+  stats <path> [--audit]       Display index statistics without tree-sitter overhead
   export [path] [--out file]   Export index + manifest to a portable .ggctx.tar.gz bundle
   import <bundle> [path]       Import a portable bundle into .ggctx/index.ggctx
   clean [path]                 Remove index artifacts from the store directory
